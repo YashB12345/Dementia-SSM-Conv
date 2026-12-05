@@ -488,7 +488,19 @@ def channel_shuffle(x: Tensor, groups: int) -> Tensor:
     x = x.view(batch_size, height, width, -1)
 
     return x
-
+class MBConv(nn.Module):
+    def __init__(self, c, expand=4, k=3, se_ratio=0.25):
+        super().__init__()
+        h = c * expand
+        self.block = nn.Sequential(
+            nn.Conv2d(c, h, 1, bias=False), nn.BatchNorm2d(h), nn.SiLU(),
+            nn.Conv2d(h, h, k, padding=k//2, groups=h, bias=False), nn.BatchNorm2d(h), nn.SiLU(),
+            SqueezeExcite(h, int(c * se_ratio)),
+            nn.Conv2d(h, c, 1, bias=False), nn.BatchNorm2d(c),
+        )
+    def forward(self, x):
+        return x + self.block(x)
+        
 class SS_Conv_SSM(nn.Module):
     def __init__(
         self,
@@ -504,17 +516,8 @@ class SS_Conv_SSM(nn.Module):
         self.self_attention = SS2D(d_model=hidden_dim//2, dropout=attn_drop_rate, d_state=d_state, **kwargs)
         self.drop_path = DropPath(drop_path)
 
-        self.conv33conv33conv11 = nn.Sequential(
-            nn.BatchNorm2d(hidden_dim // 2),
-            nn.Conv2d(in_channels=hidden_dim//2,out_channels=hidden_dim//2,kernel_size=3,stride=1,padding=1),
-            nn.BatchNorm2d(hidden_dim//2),
-            nn.ReLU(),
-            nn.Conv2d(in_channels=hidden_dim // 2, out_channels=hidden_dim // 2, kernel_size=3, stride=1, padding=1),
-            nn.BatchNorm2d(hidden_dim // 2),
-            nn.ReLU(),
-            nn.Conv2d(in_channels=hidden_dim // 2, out_channels=hidden_dim // 2, kernel_size=1, stride=1),
-            nn.ReLU()
-        )
+        self.conv33conv33conv11 = nn.Sequential(MBConv(hidden_dim//2), MBConv(hidden_dim//2))
+
         # self.finalconv11 = nn.Conv2d(in_channels=hidden_dim, out_channels=hidden_dim, kernel_size=1, stride=1)
     def forward(self, input: torch.Tensor):
         input_left, input_right = input.chunk(2,dim=-1)
