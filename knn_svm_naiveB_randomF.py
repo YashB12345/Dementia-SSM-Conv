@@ -325,7 +325,81 @@ for fold, (train_idx, test_idx) in enumerate(skfold.split(shuffle_indices, y_shu
     dl_results['DenseNet']['all_labels'].extend(densenet_labels)
  
     print(f"Acc: {densenet_acc:.4f}\n")
+
  
+# =========================================================
+# MODEL DEFINITIONS
+# =========================================================
+
+def get_models():
+    """Return dictionary of models to evaluate"""
+    return {
+        'KNN': KNeighborsClassifier(n_neighbors=5),
+        'Naive Bayes': GaussianNB(),
+        'SVM': SVC(kernel='rbf', C=1.0, gamma='scale', probability=True),
+        'Random Forest': RandomForestClassifier(n_estimators=100, random_state=RANDOM_SEED, n_jobs=-1)
+    }
+
+
+
+# Storage for results
+cv_results = {
+    model_name: {
+        'accuracies': [],
+        'precisions': [],
+        'recalls': [],
+        'f1_scores': [],
+        'all_preds': [],
+        'all_labels': []
+    }
+    for model_name in get_models().keys()
+}
+
+for fold, (train_idx, test_idx) in enumerate(skfold.split(shuffle_indices, y_shuffled)):
+
+    print(f"FOLD {fold + 1}/{N_SPLITS}")
+    print("-"*80)
+
+    # Get train and test data for this fold
+    X_train, X_test = X_shuffled[train_idx], X_shuffled[test_idx]
+    y_train, y_test = y_shuffled[train_idx], y_shuffled[test_idx]
+
+    print(f"Train: {len(X_train)}, Test: {len(X_test)}")
+
+    # Standardize features
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+    X_test_scaled = scaler.transform(X_test)
+
+    # Train and evaluate each model
+    models = get_models()
+
+    for model_name, model in models.items():
+
+        # Train model
+        model.fit(X_train_scaled, y_train)
+
+        # Get predictions
+        y_pred = model.predict(X_test_scaled)
+
+        # Calculate metrics
+        accuracy = accuracy_score(y_test, y_pred)
+        precision = precision_score(y_test, y_pred, average='weighted', zero_division=0)
+        recall = recall_score(y_test, y_pred, average='weighted', zero_division=0)
+        f1 = f1_score(y_test, y_pred, average='weighted', zero_division=0)
+
+        # Store results
+        cv_results[model_name]['accuracies'].append(accuracy)
+        cv_results[model_name]['precisions'].append(precision)
+        cv_results[model_name]['recalls'].append(recall)
+        cv_results[model_name]['f1_scores'].append(f1)
+        cv_results[model_name]['all_preds'].extend(y_pred)
+        cv_results[model_name]['all_labels'].extend(y_test)
+
+        print(f"  {model_name:20} Acc: {accuracy:.4f}, Prec: {precision:.4f}, Rec: {recall:.4f}, F1: {f1:.4f}")
+
+    print()
+    
 # =========================================================
 # COMBINED RESULTS: Classical ML + Deep Learning
 # =========================================================
@@ -438,78 +512,6 @@ plt.show()
 print("Saved accuracy_comparison_all_models.png")
 
 
-# =========================================================
-# MODEL DEFINITIONS
-# =========================================================
-
-def get_models():
-    """Return dictionary of models to evaluate"""
-    return {
-        'KNN': KNeighborsClassifier(n_neighbors=5),
-        'Naive Bayes': GaussianNB(),
-        'SVM': SVC(kernel='rbf', C=1.0, gamma='scale', probability=True),
-        'Random Forest': RandomForestClassifier(n_estimators=100, random_state=RANDOM_SEED, n_jobs=-1)
-    }
-
-
-
-# Storage for results
-cv_results = {
-    model_name: {
-        'accuracies': [],
-        'precisions': [],
-        'recalls': [],
-        'f1_scores': [],
-        'all_preds': [],
-        'all_labels': []
-    }
-    for model_name in get_models().keys()
-}
-
-for fold, (train_idx, test_idx) in enumerate(skfold.split(shuffle_indices, y_shuffled)):
-
-    print(f"FOLD {fold + 1}/{N_SPLITS}")
-    print("-"*80)
-
-    # Get train and test data for this fold
-    X_train, X_test = X_shuffled[train_idx], X_shuffled[test_idx]
-    y_train, y_test = y_shuffled[train_idx], y_shuffled[test_idx]
-
-    print(f"Train: {len(X_train)}, Test: {len(X_test)}")
-
-    # Standardize features
-    scaler = StandardScaler()
-    X_train_scaled = scaler.fit_transform(X_train)
-    X_test_scaled = scaler.transform(X_test)
-
-    # Train and evaluate each model
-    models = get_models()
-
-    for model_name, model in models.items():
-
-        # Train model
-        model.fit(X_train_scaled, y_train)
-
-        # Get predictions
-        y_pred = model.predict(X_test_scaled)
-
-        # Calculate metrics
-        accuracy = accuracy_score(y_test, y_pred)
-        precision = precision_score(y_test, y_pred, average='weighted', zero_division=0)
-        recall = recall_score(y_test, y_pred, average='weighted', zero_division=0)
-        f1 = f1_score(y_test, y_pred, average='weighted', zero_division=0)
-
-        # Store results
-        cv_results[model_name]['accuracies'].append(accuracy)
-        cv_results[model_name]['precisions'].append(precision)
-        cv_results[model_name]['recalls'].append(recall)
-        cv_results[model_name]['f1_scores'].append(f1)
-        cv_results[model_name]['all_preds'].extend(y_pred)
-        cv_results[model_name]['all_labels'].extend(y_test)
-
-        print(f"  {model_name:20} Acc: {accuracy:.4f}, Prec: {precision:.4f}, Rec: {recall:.4f}, F1: {f1:.4f}")
-
-    print()
 
 # =========================================================
 # CROSS-VALIDATION RESULTS SUMMARY

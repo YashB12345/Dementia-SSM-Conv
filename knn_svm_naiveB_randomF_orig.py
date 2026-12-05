@@ -371,3 +371,58 @@ for rank, (name, acc) in enumerate(ranking, 1):
 print("\n" + "="*80)
 print("Finished 7-Fold Stratified Cross-Validation Analysis")
 print("="*80)
+
+# =========================================================
+# COMPLETE METRICS SUMMARY TABLE
+# =========================================================
+
+print("\n" + "="*100)
+print("COMPLETE METRICS SUMMARY: Mean and Standard Deviation")
+print("="*100 + "\n")
+
+# Create comprehensive results table
+summary_data = []
+
+for model_name in cv_results.keys():
+    accuracies = np.array(cv_results[model_name]['accuracies'])
+    precisions = np.array(cv_results[model_name]['precisions'])
+    recalls = np.array(cv_results[model_name]['recalls'])
+    f1_scores = np.array(cv_results[model_name]['f1_scores'])
+    
+    summary_data.append({
+        'Model': model_name,
+        'Mean Accuracy': f"{accuracies.mean():.7f}",
+        'Std Accuracy': f"{accuracies.std():.7f}",
+        'Mean Precision': f"{precisions.mean():.7f}",
+        'Std Precision': f"{precisions.std():.7f}",
+        'Mean Recall': f"{recalls.mean():.7f}",
+        'Std Recall': f"{recalls.std():.7f}",
+        'Mean F1': f"{f1_scores.mean():.7f}",
+        'Std F1': f"{f1_scores.std():.7f}"
+    })
+
+summary_df = pd.DataFrame(summary_data)
+print(summary_df.to_string(index=False))
+
+# Save to CSV
+csv_filename = "model_metrics_summary.csv"
+summary_df.to_csv(csv_filename, index=False)
+print(f"\nSaved to {csv_filename}\n")
+
+# Also print in a more compact format for easy reading
+print("\n" + "="*100)
+print("COMPACT SUMMARY")
+print("="*100 + "\n")
+
+for model_name in cv_results.keys():
+    accuracies = np.array(cv_results[model_name]['accuracies'])
+    precisions = np.array(cv_results[model_name]['precisions'])
+    recalls = np.array(cv_results[model_name]['recalls'])
+    f1_scores = np.array(cv_results[model_name]['f1_scores'])
+    
+    print(f"{model_name}:")
+    print(f"  Accuracy:  {accuracies.mean():.4f} ± {accuracies.std():.4f}")
+    print(f"  Precision: {precisions.mean():.4f} ± {precisions.std():.4f}")
+    print(f"  Recall:    {recalls.mean():.4f} ± {recalls.std():.4f}")
+    print(f"  F1-Score:  {f1_scores.mean():.4f} ± {f1_scores.std():.4f}")
+    print()
