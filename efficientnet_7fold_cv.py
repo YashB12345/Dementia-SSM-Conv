@@ -23,7 +23,7 @@ import torch.nn.functional as F
 # CONFIG
 # =========================================================
 
-ORIGINAL_DATASET_DIR = "/Users/yashbanerjee/Pythonprojects/ReadADNIMAC/1Yr/Axis0/ADNI1YR_N4RBFFN_sagittal_985_pruned"
+ORIGINAL_DATASET_DIR = "/Users/yashbanerjee/PythonProjects/ReadADNIMAC/ADNI1yrReor_N4_robust_brainredo_flirt_wmmasked_normal/Axis0"
 
 IMAGE_SIZE = 224
 BATCH_SIZE = 32
@@ -68,7 +68,7 @@ test_transform = transforms.Compose([
 # LOAD FULL DATASET
 # =========================================================
 
-print("Loading dataset...")
+print(f"Loading dataset...{ORIGINAL_DATASET_DIR}")
 full_dataset = datasets.ImageFolder(
     root=ORIGINAL_DATASET_DIR,
     transform=test_transform
@@ -80,12 +80,12 @@ full_dataset_1yr = datasets.ImageFolder(
     transform=test_transform
 )
  
-full_dataset_2yr = datasets.ImageFolder(
-    root="/Users/yashbanerjee/Pythonprojects/ReadADNIMAC/2Yr/Axis0/ADNI2YR_N4RBFFN_sagittal_580",
-    transform=test_transform
-)
+#full_dataset_2yr = datasets.ImageFolder(
+#    root="/Users/yashbanerjee/Pythonprojects/ReadADNIMAC/2Yr/Axis0/ADNI2YR_N4RBFFN_sagittal_580",
+#    transform=test_transform
+#)
  
-full_dataset = ConcatDataset([full_dataset_1yr, full_dataset_2yr])
+full_dataset = ConcatDataset([full_dataset_1yr])
 
 class_names = full_dataset_1yr.classes
 num_classes = len(class_names)
