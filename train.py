@@ -123,11 +123,18 @@ def main():
     print("using {} images for training, {} images for validation with {} classes".format(len(train_dataset),
                                                                            val_num, len(class_to_idx)))
 
-    model_name = "VSSM"
-    net = VSSM(num_classes=len(class_to_idx))
+    # Optional 7th argument: "effnet" (pretrained EfficientNet-B0 stem, default)
+    # or "patch" (original MedMamba PatchEmbed2D, random init).
+    stem = sys.argv[7] if len(sys.argv) > 7 else "effnet"
+    print("stem: {}".format(stem))
+
+    model_name = "VSSM" if stem == "patch" else "VSSM_effstem"
+    net = VSSM(num_classes=len(class_to_idx), stem=stem)
     net.to(device)
     loss_function = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(net.parameters(), lr=0.0001)
+    # Pretrained stem layers get a 10x lower LR so the new layers' early,
+    # noisy gradients don't wash out the ImageNet filters.
+    optimizer = optim.Adam(net.param_groups(lr=0.0001, stem_lr=0.00001))
 
     #summary(net, input_size=(1, 224, 224))
 

@@ -683,14 +683,52 @@ class VSSLayer_up(nn.Module):
             else:
                 x = blk(x)
         return x
-    
+
+
+class EffNetStem(nn.Module):
+    """Pretrained EfficientNet-B0 stem as a drop-in replacement for PatchEmbed2D.
+
+    Uses torchvision efficientnet_b0 features[0:3] with its ImageNet weights:
+        features[0]  3x3 conv stride 2 + BN + SiLU      -> 32 ch, H/2
+        features[1]  MBConv1 k3                          -> 16 ch, H/2
+        features[2]  2x MBConv6 k3 (first has stride 2)  -> 24 ch, H/4
+    That is stride 4, the same as PatchEmbed2D(patch_size=4), so MedMamba's
+    stages see the same 56x56 grid at 224 px. A 1x1 conv + LayerNorm projects
+    the 24 channels to MedMamba's embed_dim, and the output is B,H,W,C like
+    PatchEmbed2D's.
+
+    The pretrained layers expect ImageNet-normalised RGB input, which is what
+    train.py already feeds (Normalize with the ImageNet mean/std).
+    """
+
+    out_stride = 4
+
+    def __init__(self, embed_dim=96, pretrained=True, norm_layer=nn.LayerNorm):
+        super().__init__()
+        from torchvision import models  # local import: only needed for this stem
+        weights = models.EfficientNet_B0_Weights.IMAGENET1K_V1 if pretrained else None
+        base = models.efficientnet_b0(weights=weights)
+        self.effnet = base.features[:3]
+        eff_ch = self.effnet[-1][-1].out_channels  # 24 for B0
+        self.proj = nn.Conv2d(eff_ch, embed_dim, kernel_size=1)
+        self.norm = norm_layer(embed_dim)
+
+    def forward(self, x):
+        x = self.proj(self.effnet(x))
+        if x.requires_grad:
+            # MPS: the permute sends a non-contiguous gradient into the conv
+            # backward ("view size is not compatible"); make it contiguous.
+            x.register_hook(lambda g: g.contiguous())
+        return self.norm(x.permute(0, 2, 3, 1))
 
 
 class VSSM(nn.Module):
     def __init__(self, patch_size=4, in_chans=3, num_classes=1000, depths=[2, 2, 4, 2], depths_decoder=[2, 9, 2, 2],
                  dims=[96,192,384,768], dims_decoder=[768, 384, 192, 96], d_state=16, drop_rate=0., attn_drop_rate=0., drop_path_rate=0.1,
                  norm_layer=nn.LayerNorm, patch_norm=True,
-                 use_checkpoint=False, **kwargs):
+                 use_checkpoint=False, stem="patch", stem_pretrained=True, **kwargs):
+        """stem: "patch" = original PatchEmbed2D (4x4 conv, random init);
+        "effnet" = pretrained EfficientNet-B0 stem (EffNetStem), stride 4 as well."""
         super().__init__()
         self.num_classes = num_classes
         self.num_layers = len(depths)
@@ -740,6 +778,28 @@ class VSSM(nn.Module):
         for m in self.modules():
             if isinstance(m, nn.Conv2d):
                 nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
+
+        # Build the EfficientNet stem only now: the init loops above re-initialise
+        # every Conv2d/Linear/LayerNorm and would wipe the pretrained weights.
+        self.stem = stem
+        if stem == "effnet":
+            self.patch_embed = EffNetStem(embed_dim=self.embed_dim, pretrained=stem_pretrained,
+                                          norm_layer=norm_layer)
+            nn.init.kaiming_normal_(self.patch_embed.proj.weight, mode='fan_out', nonlinearity='relu')
+            nn.init.zeros_(self.patch_embed.proj.bias)
+        elif stem != "patch":
+            raise ValueError(f"stem must be 'patch' or 'effnet', got {stem!r}")
+
+    def param_groups(self, lr=1e-4, stem_lr=1e-5):
+        """Optimizer groups: the pretrained EfficientNet layers at stem_lr, the rest
+        (stem projection included) at lr. With stem="patch" this is one group."""
+        if self.stem != "effnet":
+            return [{"params": list(self.parameters()), "lr": lr}]
+        pre = list(self.patch_embed.effnet.parameters())
+        pre_ids = {id(p) for p in pre}
+        rest = [p for p in self.parameters() if id(p) not in pre_ids]
+        return [{"params": rest, "lr": lr}, {"params": pre, "lr": stem_lr}]
+
     def _init_weights(self, m: nn.Module):
         """
         out_proj.weight which is previously initilized in SS_Conv_SSM, would be cleared in nn.Linear
@@ -784,10 +844,13 @@ class VSSM(nn.Module):
         return x
 
 
-medmamba_t = VSSM(depths=[2, 2, 4, 2],dims=[96,192,384,768],num_classes=6).to("cuda")
-medmamba_s = VSSM(depths=[2, 2, 8, 2],dims=[96,192,384,768],num_classes=6).to("cuda")
-medmamba_b = VSSM(depths=[2, 2, 12, 2],dims=[128,256,512,1024],num_classes=6).to("cuda")
+if __name__ == "__main__":  # quick shape check; don't build 3 models on every import
+    medmamba_t = VSSM(depths=[2, 2, 4, 2],dims=[96,192,384,768],num_classes=6).to("cuda")
+    medmamba_s = VSSM(depths=[2, 2, 8, 2],dims=[96,192,384,768],num_classes=6).to("cuda")
+    medmamba_b = VSSM(depths=[2, 2, 12, 2],dims=[128,256,512,1024],num_classes=6).to("cuda")
+    medmamba_t_eff = VSSM(depths=[2, 2, 4, 2],dims=[96,192,384,768],num_classes=6, stem="effnet").to("cuda")
 
-data = torch.randn(1,3,224,224).to("cuda")
+    data = torch.randn(1,3,224,224).to("cuda")
 
-print(medmamba_t(data).shape)
+    print(medmamba_t(data).shape)
+    print(medmamba_t_eff(data).shape)
