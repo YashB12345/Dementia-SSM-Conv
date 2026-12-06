@@ -488,6 +488,30 @@ def channel_shuffle(x: Tensor, groups: int) -> Tensor:
     x = x.view(batch_size, height, width, -1)
 
     return x
+
+
+class SqueezeExcite(nn.Module):
+    """Squeeze-and-Excitation block (EfficientNet style).
+
+    channels:          number of channels coming in (the expanded width h in MBConv)
+    reduced_channels:  bottleneck width, usually int(in_channels * se_ratio)
+    """
+
+    def __init__(self, channels, reduced_channels):
+        super().__init__()
+        reduced_channels = max(1, reduced_channels)  # avoid a 0-channel layer when c * se_ratio < 1
+        self.pool = nn.AdaptiveAvgPool2d(1)
+        self.fc1 = nn.Conv2d(channels, reduced_channels, kernel_size=1)
+        self.act = nn.SiLU(inplace=True)
+        self.fc2 = nn.Conv2d(reduced_channels, channels, kernel_size=1)
+        self.gate = nn.Sigmoid()
+
+    def forward(self, x):
+        s = self.pool(x)            # (B, C, 1, 1)
+        s = self.act(self.fc1(s))
+        s = self.gate(self.fc2(s))
+        return x * s                # reweight each channel
+        
 class MBConv(nn.Module):
     def __init__(self, c, expand=4, k=3, se_ratio=0.25):
         super().__init__()
