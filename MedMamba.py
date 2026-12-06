@@ -21,7 +21,26 @@ try:
 except:
     pass
 
+# Without CUDA (Apple Silicon / CPU), replace the macOS port's token-by-token scan
+# with the parallel pure-PyTorch scan in parallel_scan.py (same maths, much faster).
+if not torch.cuda.is_available():
+    try:
+        from parallel_scan import selective_scan_fn
+    except ImportError:
+        import os, sys
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from parallel_scan import selective_scan_fn
+
 DropPath.__repr__ = lambda self: f"timm.DropPath({self.drop_prob})"
+
+
+def _contig_grad(t: torch.Tensor) -> torch.Tensor:
+    """MPS fix: conv backward on MPS fails ("view size is not compatible") when
+    the incoming gradient is non-contiguous, e.g. after a permute. Force the
+    gradient arriving at a conv output to be contiguous."""
+    if t.requires_grad:
+        t.register_hook(lambda g: g.contiguous())
+    return t
 
 
 def flops_selective_scan_ref(B=1, L=256, D=768, N=16, with_D=True, with_Z=False, with_Group=True, with_complex=False):
@@ -162,7 +181,7 @@ class PatchEmbed2D(nn.Module):
             self.norm = None
 
     def forward(self, x):
-        x = self.proj(x).permute(0, 2, 3, 1)
+        x = _contig_grad(self.proj(x)).permute(0, 2, 3, 1)
         if self.norm is not None:
             x = self.norm(x)
         return x
@@ -520,7 +539,7 @@ class SS_Conv_SSM(nn.Module):
         input_left, input_right = input.chunk(2,dim=-1)
         x = self.drop_path(self.self_attention(self.ln_1(input_right)))
         input_left = input_left.permute(0,3,1,2).contiguous()
-        input_left = self.conv33conv33conv11(input_left)
+        input_left = _contig_grad(self.conv33conv33conv11(input_left))
         input_left = input_left.permute(0,2,3,1).contiguous()
         output = torch.cat((input_left,x),dim=-1)
         output = channel_shuffle(output,groups=2)
@@ -757,10 +776,12 @@ class VSSM(nn.Module):
         return x
 
 
-medmamba_t = VSSM(depths=[2, 2, 4, 2],dims=[96,192,384,768],num_classes=6).to("mps")
-medmamba_s = VSSM(depths=[2, 2, 8, 2],dims=[96,192,384,768],num_classes=6).to("mps")
-medmamba_b = VSSM(depths=[2, 2, 12, 2],dims=[128,256,512,1024],num_classes=6).to("mps")
+if __name__ == "__main__":
+    device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+    medmamba_t = VSSM(depths=[2, 2, 4, 2],dims=[96,192,384,768],num_classes=6).to(device)
+    medmamba_s = VSSM(depths=[2, 2, 8, 2],dims=[96,192,384,768],num_classes=6).to(device)
+    medmamba_b = VSSM(depths=[2, 2, 12, 2],dims=[128,256,512,1024],num_classes=6).to(device)
 
-data = torch.randn(1,3,224,224).to("mps")
+    data = torch.randn(1,3,224,224).to(device)
 
-print(medmamba_t(data).shape)
+    print(medmamba_t(data).shape)
