@@ -1,5 +1,6 @@
 import os
 import random
+import re
 import shutil
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import torch.optim as optim
 from torchvision import datasets, transforms, models
 from torch.utils.data import DataLoader, Subset, ConcatDataset
 
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, ConfusionMatrixDisplay, roc_curve, auc
 from sklearn.preprocessing import label_binarize
 
@@ -31,6 +32,12 @@ NUM_EPOCHS = 25
 LEARNING_RATE = 0.001
 RANDOM_SEED = 42
 N_SPLITS = 7
+VAL_FRACTION = 0.3   # share of each fold's training *subjects* held out for validation
+
+# ADNI subject ID (PTID) in the file name, e.g. 006_S_0547_I75279_... -> 006_S_0547.
+# All scans of one subject go to the same split, so a patient's other visit can't
+# sit in training while one of their scans is being tested.
+SUBJECT_RE = re.compile(r"(\d{3}_S_\d{4})")
 
 DEVICE = torch.device(
     "mps" if torch.backends.mps.is_available() else "cpu"
@@ -96,27 +103,37 @@ print(f"Total samples: {len(full_dataset)}\n")
 # Extract labels for stratification
 #labels = np.array([label for _, label in full_dataset.samples])
 
-labels = []
-for idx in range(len(full_dataset)):
-    # Get the label from the underlying dataset
-    sample, label = full_dataset[idx]
-    labels.append(label)
-labels = np.array(labels)
+# Labels straight from ImageFolder (no need to load every image to read its label)
+labels = np.array(full_dataset_1yr.targets)
 
-# Shuffle dataset indices
-shuffle_indices = np.random.permutation(len(full_dataset))
-labels_shuffled = labels[shuffle_indices]
+# Subject ID per image, used as the grouping key for every split
+subject_ids = []
+missing_ids = 0
+for path, _ in full_dataset_1yr.samples:
+    m = SUBJECT_RE.search(os.path.basename(path))
+    if m is None:
+        missing_ids += 1
+        subject_ids.append("__img__" + path)   # can't tell its subject: its own group
+    else:
+        subject_ids.append(m.group(1))
+if missing_ids:
+    print(f"WARNING: {missing_ids}/{len(subject_ids)} file names have no ADNI subject ID "
+          f"(###_S_####); each is treated as its own subject.")
+_, groups = np.unique(subject_ids, return_inverse=True)
 
-print(f"Class distribution:")
-unique, counts = np.unique(labels_shuffled, return_counts=True)
+print(f"Class distribution ({len(np.unique(groups))} subjects):")
+unique, counts = np.unique(labels, return_counts=True)
 for cls_idx, count in zip(unique, counts):
-    print(f"  {class_names[cls_idx]}: {count} samples\n")
+    n_subj = len(np.unique(groups[labels == cls_idx]))
+    print(f"  {class_names[cls_idx]}: {count} samples from {n_subj} subjects\n")
+
+all_indices = np.arange(len(full_dataset))
 
 # =========================================================
-# 7-FOLD STRATIFIED CROSS-VALIDATION SETUP
+# 7-FOLD SUBJECT-GROUPED STRATIFIED CROSS-VALIDATION SETUP
 # =========================================================
 
-skfold = StratifiedKFold(n_splits=N_SPLITS, shuffle=True, random_state=RANDOM_SEED)
+skfold = StratifiedGroupKFold(n_splits=N_SPLITS, shuffle=True, random_state=RANDOM_SEED)
 
 fold_results = {
     'accuracies': [],
@@ -215,29 +232,25 @@ def get_predictions(model, loader, device):
 print(f"\nStarting {N_SPLITS}-Fold Stratified Cross-Validation\n")
 print("="*70)
 
-for fold, (train_idx, test_idx) in enumerate(skfold.split(shuffle_indices, labels_shuffled)):
+for fold, (trval_idx, test_idx) in enumerate(skfold.split(all_indices, labels, groups)):
 
     print(f"\nFOLD {fold + 1}/{N_SPLITS}")
     print("-"*70)
 
-    # Map shuffled indices back to original dataset indices
-    train_idx_original = shuffle_indices[train_idx]
-    test_idx_original = shuffle_indices[test_idx]
+    # Split the fold's training subjects into train/val (~70/30 by subject),
+    # stratified by class, so no subject is in both train and val either.
+    inner = StratifiedGroupKFold(n_splits=max(2, round(1 / VAL_FRACTION)),
+                                 shuffle=True, random_state=RANDOM_SEED + fold)
+    tr_rel, va_rel = next(inner.split(trval_idx, labels[trval_idx], groups[trval_idx]))
+    train_idx, val_idx = trval_idx[tr_rel], trval_idx[va_rel]
 
-    # Create subsets
-    train_subset = Subset(full_dataset, train_idx_original)
-    test_subset = Subset(full_dataset, test_idx_original)
+    subj_train, subj_val, subj_test = (set(groups[i]) for i in (train_idx, val_idx, test_idx))
+    assert not (subj_train & subj_test) and not (subj_val & subj_test) and not (subj_train & subj_val), \
+        "a subject appears in more than one split"
 
-    # Split training data into train/val (70/30)
-    train_size = int(0.7 * len(train_subset))
-    val_size = len(train_subset) - train_size
-
-    train_indices = np.random.permutation(len(train_subset))
-    train_split_idx = train_indices[:train_size]
-    val_split_idx = train_indices[train_size:]
-
-    train_dataset = Subset(train_subset, train_split_idx)
-    val_dataset = Subset(train_subset, val_split_idx)
+    train_dataset = Subset(full_dataset, train_idx)
+    val_dataset = Subset(full_dataset, val_idx)
+    test_subset = Subset(full_dataset, test_idx)
 
     # Create DataLoaders with augmented transforms for training
     train_loader = DataLoader(
@@ -258,7 +271,8 @@ for fold, (train_idx, test_idx) in enumerate(skfold.split(shuffle_indices, label
         shuffle=False
     )
 
-    print(f"Train: {len(train_dataset)}, Val: {len(val_dataset)}, Test: {len(test_subset)}")
+    print(f"Train: {len(train_dataset)}, Val: {len(val_dataset)}, Test: {len(test_subset)} images "
+          f"({len(subj_train)}/{len(subj_val)}/{len(subj_test)} subjects)")
 
     # Initialize model for this fold
     model = models.efficientnet_b0(
@@ -625,13 +639,9 @@ model_last.load_state_dict(torch.load("best_efficientnet_fold7.pth"))
 model_last.eval()
 target_layer = model_last.features[-1]
 
-# Create new test loader with augmented data for visualization
-test_dataset_aug = datasets.ImageFolder(
-    root=ORIGINAL_DATASET_DIR,
-    transform=test_transform
-)
-
-test_loader_aug = DataLoader(test_dataset_aug, batch_size=1, shuffle=False)
+# Examples come from the last fold's test subjects (test_subset is left over from
+# the CV loop), so the model has never seen these patients' scans.
+test_loader_aug = DataLoader(test_subset, batch_size=1, shuffle=False)
 
 shown_classes = set()
 num_gradcam_examples = num_classes
