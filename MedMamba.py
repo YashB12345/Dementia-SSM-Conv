@@ -162,7 +162,11 @@ class PatchEmbed2D(nn.Module):
             self.norm = None
 
     def forward(self, x):
-        x = self.proj(x).permute(0, 2, 3, 1)
+        x = self.proj(x)
+        if x.requires_grad:
+            # MPS: same non-contiguous-gradient issue as in EffNetStem.
+            x.register_hook(lambda g: g.contiguous())
+        x = x.permute(0, 2, 3, 1)
         if self.norm is not None:
             x = self.norm(x)
         return x
