@@ -28,7 +28,7 @@ ORIGINAL_DATASET_DIR = "/Users/yashbanerjee/PythonProjects/ReadADNIMAC/ADNI1yrRe
 
 IMAGE_SIZE = 224
 BATCH_SIZE = 32
-NUM_EPOCHS = 25
+NUM_EPOCHS = 60
 LEARNING_RATE = 0.001
 RANDOM_SEED = 42
 N_SPLITS = 7
@@ -51,19 +51,50 @@ torch.manual_seed(RANDOM_SEED)
 # TRANSFORMS
 # =========================================================
 
-train_transform = transforms.Compose([
-    transforms.Resize((IMAGE_SIZE, IMAGE_SIZE)),
-    transforms.RandomHorizontalFlip(),
-    transforms.RandomRotation(10),
-    transforms.ToTensor(),
-    transforms.Normalize(
-        mean=[0.485, 0.456, 0.406],
-        std=[0.229, 0.224, 0.225]
-    )
-])
+SHIFT_PIXELS = 10
 
+# (dx, dy) for each copy of the training set: left, right, up, down.
+TRAIN_SHIFTS = {
+    "left":  (-SHIFT_PIXELS, 0),
+    "right": (SHIFT_PIXELS, 0),
+    "up":    (0, -SHIFT_PIXELS),
+    "down":  (0, SHIFT_PIXELS),
+}
+
+
+class Shift:
+    """Translate a PIL image by (dx, dy) pixels; the uncovered edge is filled black."""
+
+    def __init__(self, dx, dy):
+        self.dx, self.dy = dx, dy
+
+    def __call__(self, img):
+        return transforms.functional.affine(img, angle=0.0, translate=[self.dx, self.dy],
+                                            scale=1.0, shear=[0.0], fill=0)
+
+    def __repr__(self):
+        return f"Shift(dx={self.dx}, dy={self.dy})"
+
+
+def make_train_transform(dx, dy):
+    # CenterCrop(224) -> fixed 10 px shift -> the existing random flip/rotation
+    return transforms.Compose([
+        transforms.CenterCrop(IMAGE_SIZE),
+        Shift(dx, dy),
+        transforms.RandomHorizontalFlip(),
+        transforms.RandomRotation(10),
+        transforms.ToTensor(),
+        transforms.Normalize(
+            mean=[0.485, 0.456, 0.406],
+            std=[0.229, 0.224, 0.225]
+        )
+    ])
+
+
+# Val/test use the same CenterCrop(224) as training (no resize), so the model is
+# evaluated at the same scale it was trained on.
 test_transform = transforms.Compose([
-    transforms.Resize((IMAGE_SIZE, IMAGE_SIZE)),
+    transforms.CenterCrop(IMAGE_SIZE),
     transforms.ToTensor(),
     transforms.Normalize(
         mean=[0.485, 0.456, 0.406],
@@ -93,6 +124,16 @@ full_dataset_1yr = datasets.ImageFolder(
 #)
  
 full_dataset = ConcatDataset([full_dataset_1yr])
+
+# Training views: the same files in the same order, one ImageFolder per shift
+# (left/right/up/down), each also randomly flipped/rotated. Indices line up with
+# full_dataset, so a fold's training indices pick the same images from each copy.
+# Val/test keep test_transform.
+train_views = {}
+for name, (dx, dy) in TRAIN_SHIFTS.items():
+    train_views[name] = datasets.ImageFolder(root=ORIGINAL_DATASET_DIR,
+                                             transform=make_train_transform(dx, dy))
+    assert [s for s, _ in train_views[name].samples] == [s for s, _ in full_dataset_1yr.samples]
 
 class_names = full_dataset_1yr.classes
 num_classes = len(class_names)
@@ -248,7 +289,8 @@ for fold, (trval_idx, test_idx) in enumerate(skfold.split(all_indices, labels, g
     assert not (subj_train & subj_test) and not (subj_val & subj_test) and not (subj_train & subj_val), \
         "a subject appears in more than one split"
 
-    train_dataset = Subset(full_dataset, train_idx)
+    # 4x the training images: each one shifted left, right, up and down
+    train_dataset = ConcatDataset([Subset(view, train_idx) for view in train_views.values()])
     val_dataset = Subset(full_dataset, val_idx)
     test_subset = Subset(full_dataset, test_idx)
 
