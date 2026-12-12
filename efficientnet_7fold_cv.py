@@ -54,11 +54,15 @@ torch.manual_seed(RANDOM_SEED)
 SHIFT_PIXELS = 10
 
 # (dx, dy) for each copy of the training set: left, right, up, down.
+#TRAIN_SHIFTS = {
+#    "left":  (-SHIFT_PIXELS, 0),
+#    "right": (SHIFT_PIXELS, 0),
+#   "up":    (0, -SHIFT_PIXELS),
+#    "down":  (0, SHIFT_PIXELS),
+#}
+
 TRAIN_SHIFTS = {
-    "left":  (-SHIFT_PIXELS, 0),
-    "right": (SHIFT_PIXELS, 0),
-    "up":    (0, -SHIFT_PIXELS),
-    "down":  (0, SHIFT_PIXELS),
+    "none":  (0, 0),
 }
 
 
@@ -106,16 +110,19 @@ test_transform = transforms.Compose([
 # LOAD FULL DATASET
 # =========================================================
 
+# Only these slices are used; every ImageFolder below loads just these files.
+def include_train_masks(path):
+    return (path.endswith("slice088.png") or path.endswith("slice092.png") or path.endswith("slice090.png")
+            or path.endswith("slice086.png") or path.endswith("slice094.png") or path.endswith("slice082.png")
+            or path.endswith("slice084.png") or path.endswith("slice100.png") or path.endswith("slice098.png")
+            or path.endswith("slice096.png"))
+
+
 print(f"Loading dataset...{ORIGINAL_DATASET_DIR}")
-full_dataset = datasets.ImageFolder(
-    root=ORIGINAL_DATASET_DIR,
-    transform=test_transform
-)
-
-
 full_dataset_1yr = datasets.ImageFolder(
     root=ORIGINAL_DATASET_DIR,
-    transform=test_transform
+    transform=test_transform,
+    is_valid_file=include_train_masks
 )
  
 #full_dataset_2yr = datasets.ImageFolder(
@@ -132,7 +139,8 @@ full_dataset = ConcatDataset([full_dataset_1yr])
 train_views = {}
 for name, (dx, dy) in TRAIN_SHIFTS.items():
     train_views[name] = datasets.ImageFolder(root=ORIGINAL_DATASET_DIR,
-                                             transform=make_train_transform(dx, dy))
+                                             transform=make_train_transform(dx, dy),
+                                             is_valid_file=include_train_masks)
     assert [s for s, _ in train_views[name].samples] == [s for s, _ in full_dataset_1yr.samples]
 
 class_names = full_dataset_1yr.classes
