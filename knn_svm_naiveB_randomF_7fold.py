@@ -1,4 +1,5 @@
 import os
+import re
 import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
@@ -7,8 +8,9 @@ import torch
 from torchvision import datasets, transforms
 from torch.utils.data import DataLoader, Subset, ConcatDataset
 
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.preprocessing import StandardScaler
+from sklearn.decomposition import PCA
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.naive_bayes import GaussianNB
 from sklearn.svm import SVC
@@ -29,6 +31,11 @@ IMAGE_SIZE = 224
 BATCH_SIZE = 32
 RANDOM_SEED = 42
 N_SPLITS = 7
+PCA_COMPONENTS = 300   # features kept after per-fold PCA (fitted on each fold's training set only)
+
+# Grouping key taken from the file name, e.g. 006_S_0547_I7527...
+# All images with the same key go to the same fold.
+SUBJECT_RE = re.compile(r"(\d{3}_S_\d{4}_I\d{4})")
 
 DEVICE = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
 
@@ -53,16 +60,19 @@ test_transform = transforms.Compose([
 # LOAD DATASET AND EXTRACT FEATURES
 # =========================================================
 
+# Only these slices are used; the ImageFolder below loads just these files.
+def include_train_masks(path):
+    return (path.endswith("slice088.png") or path.endswith("slice092.png") or path.endswith("slice090.png")
+             or path.endswith("slice094.png") 
+            or path.endswith("slice100.png") 
+            or path.endswith("slice096.png"))
+
+
 print("Loading dataset...")
-full_dataset = datasets.ImageFolder(
-    root=ORIGINAL_DATASET_DIR,
-    transform=test_transform
-)
-
-
 full_dataset_1yr = datasets.ImageFolder(
     root=ORIGINAL_DATASET_DIR,
-    transform=test_transform
+    transform=test_transform,
+    is_valid_file=include_train_masks
 )
  
 #full_dataset_2yr = datasets.ImageFolder(
@@ -79,13 +89,24 @@ num_classes = len(class_names)
 print(f"\nClasses: {class_names}")
 print(f"Total samples: {len(full_dataset)}\n")
 
-# Extract labels for stratification
-labels = []
-for idx in range(len(full_dataset)):
-    # Get the label from the underlying dataset
-    sample, label = full_dataset[idx]
-    labels.append(label)
-labels = np.array(labels)
+# Labels straight from ImageFolder (no need to load every image to read its label)
+labels = np.array(full_dataset_1yr.targets)
+
+# Group ID per image, used as the grouping key for the folds
+subject_ids = []
+missing_ids = 0
+for path, _ in full_dataset_1yr.samples:
+    m = SUBJECT_RE.search(os.path.basename(path))
+    if m is None:
+        missing_ids += 1
+        subject_ids.append("__img__" + path)   # no ID found: its own group
+    else:
+        subject_ids.append(m.group(1))
+if missing_ids:
+    print(f"WARNING: {missing_ids}/{len(subject_ids)} file names have no ID matching "
+          f"{SUBJECT_RE.pattern}; each is treated as its own group.")
+_, groups = np.unique(subject_ids, return_inverse=True)
+print(f"{len(np.unique(groups))} groups")
 
 
 # Extract image features (flatten images)
@@ -117,6 +138,7 @@ for cls_idx, count in zip(unique, counts):
 shuffle_indices = np.random.permutation(len(X))
 X_shuffled = X[shuffle_indices]
 y_shuffled = y[shuffle_indices]
+groups_shuffled = groups[shuffle_indices]
 
 # =========================================================
 # MODEL DEFINITIONS
@@ -127,7 +149,7 @@ def get_models():
     return {
         'KNN': KNeighborsClassifier(n_neighbors=5),
         'Naive Bayes': GaussianNB(),
-        'SVM': SVC(kernel='rbf', C=1.0, gamma='scale', probability=True),
+        'SVM': SVC(kernel='rbf', C=1.0, gamma='scale'),
         'Random Forest': RandomForestClassifier(n_estimators=100, random_state=RANDOM_SEED, n_jobs=-1)
     }
 
@@ -136,10 +158,10 @@ def get_models():
 # =========================================================
 
 print("\n" + "="*80)
-print("Starting 7-Fold Stratified Cross-Validation")
+print("Starting 7-Fold Stratified Group Cross-Validation")
 print("="*80 + "\n")
 
-skfold = StratifiedKFold(n_splits=N_SPLITS, shuffle=True, random_state=RANDOM_SEED)
+skfold = StratifiedGroupKFold(n_splits=N_SPLITS, shuffle=True, random_state=RANDOM_SEED)
 
 # Storage for results
 cv_results = {
@@ -154,7 +176,9 @@ cv_results = {
     for model_name in get_models().keys()
 }
 
-for fold, (train_idx, test_idx) in enumerate(skfold.split(shuffle_indices, y_shuffled)):
+for fold, (train_idx, test_idx) in enumerate(skfold.split(shuffle_indices, y_shuffled, groups_shuffled)):
+    assert not (set(groups_shuffled[train_idx]) & set(groups_shuffled[test_idx])), \
+        "a group appears in both train and test"
 
     print(f"FOLD {fold + 1}/{N_SPLITS}")
     print("-"*80)
@@ -169,6 +193,13 @@ for fold, (train_idx, test_idx) in enumerate(skfold.split(shuffle_indices, y_shu
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train)
     X_test_scaled = scaler.transform(X_test)
+
+    # Reduce to PCA_COMPONENTS features, fitted on this fold's training set only
+    pca = PCA(n_components=PCA_COMPONENTS, svd_solver='randomized', random_state=RANDOM_SEED)
+    X_train_scaled = pca.fit_transform(X_train_scaled)
+    X_test_scaled = pca.transform(X_test_scaled)
+    print(f"PCA: {PCA_COMPONENTS} components, "
+          f"{pca.explained_variance_ratio_.sum():.1%} of variance kept")
 
     # Train and evaluate each model
     models = get_models()
