@@ -28,16 +28,16 @@ ORIGINAL_DATASET_DIR = "/Users/yashbanerjee/PythonProjects/ReadADNIMAC/ADNI1yrRe
 
 IMAGE_SIZE = 224
 BATCH_SIZE = 32
-NUM_EPOCHS = 60
+NUM_EPOCHS = 30
 LEARNING_RATE = 0.001
 RANDOM_SEED = 42
-N_SPLITS = 7
+N_SPLITS = 5
 VAL_FRACTION = 0.3   # share of each fold's training *subjects* held out for validation
 
 # ADNI subject ID (PTID) in the file name, e.g. 006_S_0547_I75279_... -> 006_S_0547.
 # All scans of one subject go to the same split, so a patient's other visit can't
 # sit in training while one of their scans is being tested.
-SUBJECT_RE = re.compile(r"(\d{3}_S_\d{4})")
+SUBJECT_RE = re.compile(r"(\d{3}_S_\d{4}_I\d{4})")
 
 DEVICE = torch.device(
     "mps" if torch.backends.mps.is_available() else "cpu"
