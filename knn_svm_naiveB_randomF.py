@@ -23,11 +23,11 @@ import random
 # CONFIG
 # =========================================================
 
-ORIGINAL_DATASET_DIR = "/Users/yashbanerjee/Pythonprojects/ReadADNIMAC/1Yr/Axis0/ADNI1YR_N4RBFFN_sagittal_985_pruned"
+ORIGINAL_DATASET_DIR = "/Users/yashbanerjee/PythonProjects/ReadADNIMAC/ADNI1yrReor_N4_robust_brainredo_flirt_wmmasked_normal/Axis0"
 IMAGE_SIZE = 224
 BATCH_SIZE = 32
 RANDOM_SEED = 42
-N_SPLITS = 7
+N_SPLITS = 5
 
 DEVICE = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
 
@@ -52,16 +52,19 @@ test_transform = transforms.Compose([
 # LOAD DATASET AND EXTRACT FEATURES
 # =========================================================
 
+# Only these slices are used from the 1-year dataset.
+def include_train_masks(path):
+    return (path.endswith("slice088.png") or path.endswith("slice092.png") or path.endswith("slice090.png")
+             or path.endswith("slice094.png") 
+            or path.endswith("slice100.png") 
+            or path.endswith("slice096.png"))
+
+
 print("Loading dataset...")
-full_dataset = datasets.ImageFolder(
-    root=ORIGINAL_DATASET_DIR,
-    transform=test_transform
-)
-
-
 full_dataset_1yr = datasets.ImageFolder(
     root=ORIGINAL_DATASET_DIR,
-    transform=test_transform
+    transform=test_transform,
+    is_valid_file=include_train_masks
 )
 
 
