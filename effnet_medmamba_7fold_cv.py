@@ -63,7 +63,8 @@ def include_file(path):
 
 # FEEDBACK=1: Mamba stage outputs are also gate-added back into EfficientNet.
 FEEDBACK = os.environ.get("FEEDBACK") == "1"
-OUT_PREFIX = "effnet_medmamba_feedback" if FEEDBACK else "effnet_medmamba"
+# "effnet_mamba": the model with Mamba stage 0; keeps the two-stage "effnet_medmamba" files intact.
+OUT_PREFIX = "effnet_mamba_feedback" if FEEDBACK else "effnet_mamba"
 
 # SMOKE_TEST=1: 1 epoch on ~140 images, just to check that everything runs.
 SMOKE_TEST = os.environ.get("SMOKE_TEST") == "1"

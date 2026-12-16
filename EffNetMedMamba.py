@@ -13,6 +13,16 @@ MedMamba is added as a residual branch:
                                     +-> Linear -> MedMamba SS-Conv-SSM stages -> pool -> head -> logits_mamba
     logits = logits_cnn + logits_mamba
 
+Stage 0 (stage0=True, the default on this branch) adds an earlier, finer Mamba
+stage that feeds stage 1 through patch merging:
+
+    features[3] 40x28x28  -> Linear -> stage 0 (28x28x96) -> PatchMerging2D -+
+                                                              (14x14x192)    v
+    features[5] 112x14x14 -> Linear ---------------------------------------> + -> stage 1 (14x14x192)
+                                                -> PatchMerging2D -> stage 2 (7x7x384) -> pool -> head
+
+stage0=False is the earlier two-stage model, with the same state_dict.
+
 The Mamba branch reads the mid-level EfficientNet map (by default features[5]:
 112 channels at 14x14 = 196 tokens) and models long-range relations between
 regions with the SS2D scans. Its output head is initialised to zero, so at the
@@ -34,15 +44,22 @@ def _out_channels(block: nn.Module) -> int:
 
 
 class MambaBranch(nn.Module):
-    """Projection + MedMamba stages (SS-Conv-SSM blocks) on a B,H,W,C token map."""
+    """Projection + MedMamba stages (SS-Conv-SSM blocks) on a B,H,W,C token map.
 
-    def __init__(self, in_ch, dims=(192, 384), depths=(2, 2), d_state=16, drop_path_rate=0.1):
+    stage0_in_ch: channels of an earlier map at twice the resolution. If given, a
+    stage of SS-Conv-SSM blocks at half of dims[0] runs on it, and its patch-merged
+    output is added to the stage-1 input tokens."""
+
+    def __init__(self, in_ch, dims=(192, 384), depths=(2, 2), d_state=16, drop_path_rate=0.1,
+                 stage0_in_ch=None, stage0_depth=2):
         super().__init__()
         assert all(dims[i + 1] == 2 * dims[i] for i in range(len(dims) - 1)), \
             "PatchMerging2D doubles the width, so each dim must be 2x the previous"
         self.proj = nn.Linear(in_ch, dims[0])
         self.proj_norm = nn.LayerNorm(dims[0])
-        dpr = [x.item() for x in torch.linspace(0, drop_path_rate, sum(depths))]
+        d0 = stage0_depth if stage0_in_ch is not None else 0
+        dpr = [x.item() for x in torch.linspace(0, drop_path_rate, d0 + sum(depths))]
+        dpr0, dpr = dpr[:d0], dpr[d0:]              # drop-path rises from stage 0 to the last stage
         self.layers = nn.ModuleList()
         for i, (dim, depth) in enumerate(zip(dims, depths)):
             self.layers.append(VSSLayer(
@@ -53,6 +70,14 @@ class MambaBranch(nn.Module):
             ))
         self.out_norm = nn.LayerNorm(dims[-1])
         self.out_dim = dims[-1]
+        self.has_stage0 = stage0_in_ch is not None
+        if self.has_stage0:
+            assert dims[0] % 4 == 0, "stage 0 is dims[0]/2 wide and SS-Conv-SSM splits that in two"
+            dim0 = dims[0] // 2                     # PatchMerging2D doubles it to dims[0]
+            self.stage0_proj = nn.Linear(stage0_in_ch, dim0)
+            self.stage0_norm = nn.LayerNorm(dim0)
+            self.stage0 = VSSLayer(dim=dim0, depth=stage0_depth, d_state=d_state, drop_path=dpr0,
+                                   norm_layer=nn.LayerNorm, downsample=PatchMerging2D)
         self.apply(self._init_weights)
 
     @staticmethod
@@ -67,14 +92,24 @@ class MambaBranch(nn.Module):
         elif isinstance(m, nn.Conv2d):
             nn.init.kaiming_normal_(m.weight, mode="fan_out", nonlinearity="relu")
 
-    def embed(self, x):                         # x: B,H,W,C_in -> B,H,W,dims[0]
-        return self.proj_norm(self.proj(x))
+    def embed(self, x, early=None):
+        """Stage-1 input tokens. x: B,H,W,C_in -> B,H,W,dims[0];
+        early (stage 0 only): B,2H,2W,C_early, the earlier map."""
+        t = self.proj_norm(self.proj(x))
+        if self.has_stage0:
+            t0 = self.stage0(self.stage0_norm(self.stage0_proj(early)))   # ends in PatchMerging2D
+            if t0.shape != t.shape:
+                raise ValueError(f"stage 0 output {tuple(t0.shape)} does not match the stage-1 "
+                                 f"input {tuple(t.shape)}: stage0_tap must have twice the "
+                                 "resolution of tap")
+            t = t + t0
+        return t
 
     def pool(self, t):                          # t: B,H,W,dims[-1] -> B,out_dim
         return self.out_norm(t).mean(dim=(1, 2))
 
-    def forward(self, x):                       # x: B,H,W,C_in
-        t = self.embed(x)
+    def forward(self, x, early=None):           # x: B,H,W,C_in
+        t = self.embed(x, early)
         for layer in self.layers:
             t = layer(t)
         return self.pool(t)
@@ -111,12 +146,17 @@ class EffNetMedMamba(nn.Module):
     stage-2 tokens (7x7) are gate-added to the output of features[feedback_tap2],
     just before the final 1x1 conv. Both gates start at 0, so training starts
     from exactly the plain EfficientNet + zero Mamba head.
+
+    stage0=True (default): an extra SS-Conv-SSM stage reads features[stage0_tap]
+    (28x28) and is patch-merged into the stage-1 input. Works with or without
+    feedback. Use stage0=False to load checkpoints trained before it existed.
     """
 
     def __init__(self, num_classes: int, pretrained: bool = True, tap: int = 5,
                  mamba_dims=(192, 384), mamba_depths=(2, 2), d_state: int = 16,
                  drop_path_rate: float = 0.1, mamba_dropout: float = 0.2,
-                 feedback: bool = False, feedback_tap2: int = 7):
+                 feedback: bool = False, feedback_tap2: int = 7,
+                 stage0: bool = True, stage0_tap: int = 3, stage0_depth: int = 2):
         super().__init__()
         weights = models.EfficientNet_B0_Weights.DEFAULT if pretrained else None
         base = models.efficientnet_b0(weights=weights)
@@ -128,8 +168,13 @@ class EffNetMedMamba(nn.Module):
         self.classifier = base.classifier
 
         self.tap = tap
-        self.mamba = MambaBranch(_out_channels(self.features[tap]), mamba_dims, mamba_depths,
-                                 d_state, drop_path_rate)
+        if stage0:
+            assert 0 <= stage0_tap < tap, "stage0_tap must come before tap"
+        self.stage0_tap = stage0_tap if stage0 else None
+        self.mamba = MambaBranch(
+            _out_channels(self.features[tap]), mamba_dims, mamba_depths, d_state, drop_path_rate,
+            stage0_in_ch=_out_channels(self.features[stage0_tap]) if stage0 else None,
+            stage0_depth=stage0_depth)
         self.mamba_head = nn.Sequential(nn.Dropout(mamba_dropout),
                                         nn.Linear(self.mamba.out_dim, num_classes))
         # Zero-init: the Mamba branch contributes nothing until training moves it.
@@ -149,12 +194,14 @@ class EffNetMedMamba(nn.Module):
 
     def _forward_feedback(self, x, use_feedback: bool = True):
         stage1, stage2 = self.mamba.layers
-        t = None
+        t = early = None
         for i, block in enumerate(self.features):
             x = block(x)
+            if i == self.stage0_tap:
+                early = _contig_grad(x).permute(0, 2, 3, 1)
             if i == self.tap:
                 # MPS: see _contig_grad note in forward_parts.
-                t = self.mamba.embed(_contig_grad(x).permute(0, 2, 3, 1))
+                t = self.mamba.embed(_contig_grad(x).permute(0, 2, 3, 1), early)
                 for blk in stage1.blocks:
                     t = blk(t)                    # 14x14 tokens, before patch merging
                 if use_feedback:
@@ -174,9 +221,11 @@ class EffNetMedMamba(nn.Module):
         (an ablation: the same trained weights without the feedback paths)."""
         if self.feedback:
             return self._forward_feedback(x, use_feedback)
-        tapped = None
+        tapped = early = None
         for i, block in enumerate(self.features):
             x = block(x)
+            if i == self.stage0_tap:
+                early = _contig_grad(x).permute(0, 2, 3, 1)
             if i == self.tap:
                 tapped = x
         logits_effnet = self.classifier(torch.flatten(self.avgpool(x), 1))
@@ -184,7 +233,7 @@ class EffNetMedMamba(nn.Module):
         # MPS: the permute below would send a non-contiguous gradient into the
         # EfficientNet conv backward; _contig_grad fixes that.
         tokens = _contig_grad(tapped).permute(0, 2, 3, 1)       # B,H,W,C
-        logits_mamba = self.mamba_head(self.mamba(tokens))
+        logits_mamba = self.mamba_head(self.mamba(tokens, early))
         return logits_effnet, logits_mamba
 
     def forward(self, x):
