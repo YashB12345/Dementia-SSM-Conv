@@ -571,12 +571,13 @@ print("\n" + "="*80)
 print("DETAILED CLASSIFICATION REPORTS (Aggregate Across All Folds)")
 print("="*80 + "\n")
 
-for model_name in cv_results.keys():
+# Classical models and the deep learning models (ResNet34, DenseNet)
+for model_name in all_results.keys():
     print(f"\n{model_name}")
     print("-"*80)
 
-    all_preds = np.array(cv_results[model_name]['all_preds'])
-    all_labels = np.array(cv_results[model_name]['all_labels'])
+    all_preds = np.array(all_results[model_name]['all_preds'])
+    all_labels = np.array(all_results[model_name]['all_labels'])
 
     print(classification_report(
         all_labels,
