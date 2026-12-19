@@ -11,7 +11,7 @@ from torchvision import datasets, transforms, models
 from torch.utils.data import DataLoader, Subset, ConcatDataset
 
 from sklearn.model_selection import StratifiedKFold
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, ConfusionMatrixDisplay, roc_curve, auc
+from sklearn.metrics import accuracy_score, precision_recall_fscore_support, classification_report, confusion_matrix, ConfusionMatrixDisplay, roc_curve, auc
 from sklearn.preprocessing import label_binarize
 
 import numpy as np
@@ -30,7 +30,7 @@ BATCH_SIZE = 32
 NUM_EPOCHS = 25
 LEARNING_RATE = 0.001
 RANDOM_SEED = 42
-N_SPLITS = 7
+N_SPLITS = 5
 
 DEVICE = torch.device(
     "mps" if torch.backends.mps.is_available() else "cpu"
@@ -68,16 +68,19 @@ test_transform = transforms.Compose([
 # LOAD FULL DATASET
 # =========================================================
 
+# Only these slices are used; every ImageFolder below loads just these files.
+def include_train_masks(path):
+    return (path.endswith("slice088.png") or path.endswith("slice092.png") or path.endswith("slice090.png")
+             or path.endswith("slice094.png") 
+            or path.endswith("slice100.png") 
+            or path.endswith("slice096.png"))
+
+
 print(f"Loading dataset...{ORIGINAL_DATASET_DIR}")
-full_dataset = datasets.ImageFolder(
-    root=ORIGINAL_DATASET_DIR,
-    transform=test_transform
-)
-
-
 full_dataset_1yr = datasets.ImageFolder(
     root=ORIGINAL_DATASET_DIR,
-    transform=test_transform
+    transform=test_transform,
+    is_valid_file=include_train_masks
 )
  
 #full_dataset_2yr = datasets.ImageFolder(
@@ -120,6 +123,9 @@ skfold = StratifiedKFold(n_splits=N_SPLITS, shuffle=True, random_state=RANDOM_SE
 
 fold_results = {
     'accuracies': [],
+    'precisions': [],
+    'recalls': [],
+    'f1_scores': [],
     'losses': [],
     'all_preds': [],
     'all_labels': [],
@@ -310,9 +316,20 @@ for fold, (train_idx, test_idx) in enumerate(skfold.split(shuffle_indices, label
 
     preds, labels_actual, probs = get_predictions(model, test_loader, DEVICE)
 
+    # Macro-average: every class counts equally, regardless of its size
+    precision, recall, f1, _ = precision_recall_fscore_support(
+        labels_actual, preds, average="macro", zero_division=0
+    )
+
     print(f"\nFold {fold + 1} Test Accuracy: {test_acc:.7f}")
+    print(f"Fold {fold + 1} Test Precision (macro): {precision:.7f}")
+    print(f"Fold {fold + 1} Test Recall (macro):    {recall:.7f}")
+    print(f"Fold {fold + 1} Test F1-Score (macro):  {f1:.7f}")
 
     fold_results['accuracies'].append(test_acc)
+    fold_results['precisions'].append(precision)
+    fold_results['recalls'].append(recall)
+    fold_results['f1_scores'].append(f1)
     fold_results['losses'].append(test_loss)
     fold_results['all_preds'].extend(preds)
     fold_results['all_labels'].extend(labels_actual)
@@ -331,13 +348,18 @@ print("\n" + "="*70)
 # =========================================================
 
 accuracies = np.array(fold_results['accuracies'])
+precisions = np.array(fold_results['precisions'])
+recalls = np.array(fold_results['recalls'])
+f1_scores = np.array(fold_results['f1_scores'])
 losses = np.array(fold_results['losses'])
 all_preds = np.array(fold_results['all_preds'])
 all_labels = np.array(fold_results['all_labels'])
 
-print("\nTest Accuracy by Fold:")
-for i, acc in enumerate(fold_results['accuracies']):
-    print(f"  Fold {i+1}: {acc:.7f}")
+print("\nTest Metrics by Fold (precision, recall and F1 are macro-averaged):")
+print(f"  {'Fold':<6} {'Accuracy':<11} {'Precision':<11} {'Recall':<11} {'F1-Score':<11}")
+for i in range(len(accuracies)):
+    print(f"  {i+1:<6} {accuracies[i]:<11.7f} {precisions[i]:<11.7f} "
+          f"{recalls[i]:<11.7f} {f1_scores[i]:<11.7f}")
 
 print("\n" + "="*70)
 print("7-FOLD STRATIFIED CROSS-VALIDATION FINAL RESULTS")
@@ -346,6 +368,10 @@ print("="*70)
 print(f"\nMean Test Accuracy:  {accuracies.mean():.7f}")
 print(f"Std Dev:             {accuracies.std():.7f}")
 print(f"\nAccuracy Range: [{accuracies.min():.7f}, {accuracies.max():.7f}]")
+
+print(f"\nMean Test Precision (macro): {precisions.mean():.7f} +/- {precisions.std():.7f}")
+print(f"Mean Test Recall (macro):    {recalls.mean():.7f} +/- {recalls.std():.7f}")
+print(f"Mean Test F1-Score (macro):  {f1_scores.mean():.7f} +/- {f1_scores.std():.7f}")
 
 print("\n" + "="*70)
 print("AGGREGATE CLASSIFICATION REPORT (All Folds)")
@@ -628,7 +654,8 @@ target_layer = model_last.features[-1]
 # Create new test loader with augmented data for visualization
 test_dataset_aug = datasets.ImageFolder(
     root=ORIGINAL_DATASET_DIR,
-    transform=test_transform
+    transform=test_transform,
+    is_valid_file=include_train_masks
 )
 
 test_loader_aug = DataLoader(test_dataset_aug, batch_size=1, shuffle=False)
